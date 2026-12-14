@@ -1,188 +1,131 @@
-## Brain-tumor-multi-class-classification-using-segmentation
+# Brain Tumour Multiclass Classification Using Segmentation
 
+**A notebook-oriented PyTorch research workflow for four-class brain MRI classification, proxy-mask segmentation, Grad-CAM, uncertainty estimation, and test-time augmentation.**
 
+> **Research and educational use only.** This project is not a medical device and must not be used to diagnose, triage, or guide treatment. Its segmentation masks are generated using image-processing heuristics rather than radiologist-verified annotations. All outputs require independent expert interpretation.
 
+## Repository status
 
-A PyTorch-based deep learning pipeline for classifying brain MRI scans into four categories — **Glioma, Meningioma, No Tumor, Pituitary** — with two complementary classification pipelines, full explainability (Grad-CAM), uncertainty quantification (Monte Carlo Dropout), robustness testing (Test-Time Augmentation), and automated clinical PDF reporting.
+**Important:** At the time of this audit, the repository contains only a `README.md` file. The notebook, Python source files, checkpoints, dependency manifest, figures, and report artefacts described in earlier documentation are not present in the current Git tree.
 
----
+This README therefore documents the implementation claims recorded in the existing project description, but it cannot provide a verified installation or execution procedure until the implementation is committed.
 
-## 📋 Overview
+## Intended research workflow (as described in the existing project documentation)
 
-| | |
-|---|---|
-| **Backbone** | EfficientNetB0 (ImageNet pre-trained) |
-| **Task** | 4-class classification: Glioma · Meningioma · No Tumor · Pituitary |
-| **Dataset** | BRISC2025 (`briscdataset/brisc2025` via kagglehub) |
-| **Segmentation** | Attention U-Net (proxy masks via CLAHE + Otsu) |
-| **Explainability** | Grad-CAM (last backbone Conv2d layer) |
-| **Uncertainty** | Monte Carlo Dropout (30 forward passes) |
-| **Robustness** | Test-Time Augmentation (10 augmentations, weighted ensemble) |
-| **Reporting** | JSON + PDF (ReportLab, A4 clinical format) |
-| **Environment** | Tested on Kaggle T4/P100 and Google Colab T4; also run on NVIDIA GB10 (ARM) |
+The previous documentation describes a PyTorch pipeline for four brain MRI image classes:
 
-> Run all cells top-to-bottom. Enable GPU: `Runtime → Change runtime type → T4 GPU` (or equivalent).
+- Glioma
+- Meningioma
+- No Tumor
+- Pituitary
 
----
+It describes two classifier experiments:
 
-## 🏗️ Architecture: Two Classification Pipelines
+1. A full-image EfficientNet-B0-based classifier.
+2. An ROI-guided classifier using an Attention U-Net-derived region of interest.
 
-This notebook builds **two separate classifiers** so their performance can be directly compared on the same sealed test set.
+The documented auxiliary methods include Grad-CAM, Monte Carlo Dropout, test-time augmentation, and PDF/JSON report generation.
 
-### Pipeline 1 — Standard Classifier
-```
-crop_brain_contour() → NeuroScanNet_v2 (frozen EfficientNetB0 backbone) → Softmax(4)
-```
-- Trains only the classification head (329K / 4.3M params trainable)
-- No knowledge of tumor location — classifies the whole brain slice
+These are descriptions from the repository's prior README, not independently verified live code in the current repository tree.
 
-### Pipeline 2 — ROI-Guided Classifier
-```
-crop_brain_contour() → Attention U-Net (segmentation) → extract_roi_from_mask() 
-                     → NeuroScanNet_v2 (progressively fine-tuned) → Softmax(4)
-```
-- A separate Attention U-Net first segments the tumor region
-- The classifier trains and predicts on **cropped tumor ROIs**, not full brain frames
-- Backbone is progressively unfrozen across 3 fine-tuning stages
+## Documented architecture (not verified against committed source)
 
-Both use the identical `NeuroScanNet_v2` architecture:
-```
-EfficientNetB0 → GlobalAvgPool → Dropout(0.40) → Dense(256, ReLU) → BatchNorm 
-              → Dropout(0.30) → Linear(4)
-```
-
----
-
-## 📊 Results Summary
-
-| Metric | Standard Classifier | ROI-Guided Classifier |
-|---|---|---|
-| **Test Accuracy** | 93.69% | **94.77%** |
-| **Macro F1** | 93.83% | **94.86%** |
-| **Macro Precision** | 93.87% | 94.89% |
-| **Macro Recall** | 93.82% | 94.84% |
-| Train/Val Gap | −4.29% (healthy) | +3.84% (mild overfitting) |
-| Val/Train Loss Ratio | 0.71× | 3.74× (moderate divergence) |
-
-### Per-Class Recall Comparison
-
-| Class | Standard | ROI-Guided | Δ |
-|---|---|---|---|
-| Glioma | 90.7% | 91.3% | +0.6% |
-| **Meningioma** | **87.8%** | **92.4%** | **+4.6%** |
-| No Tumor | 100.0% | 99.4% | −0.6% |
-| Pituitary | 96.8% | 96.3% | −0.5% |
-
-**Key finding:** The ROI-guided pipeline's overall accuracy gain is driven almost entirely by improved meningioma detection — small, off-center lesions benefit most from tumor-focused cropping. Other classes are flat or marginally unchanged, and the ROI pipeline shows measurably more overfitting risk than the standard pipeline.
-
----
-
-## 🔬 Pipeline Details
-
-### 1. Data Preparation
-- **Dataset**: BRISC2025, 5,000 images across 4 classes
-- **Deduplication**: MD5 hashing removes exact duplicates *before* splitting (prevents train/test leakage) → 4,962 unique images
-- **Split**: Stratified 70/15/15 (train/val/test), with explicit leakage-guard assertions
-- **Class balancing**: `compute_class_weight(balanced)` applied during training to counter class imbalance (no_tumor is the smallest class)
-- **Preprocessing**: Otsu-threshold brain contour cropping → 224×224, float32 in [0, 255] (EfficientNet normalizes internally — do **not** divide by 255 upstream)
-
-### 2. Segmentation (Attention U-Net)
-- Full 5-level encoder / 4-level decoder with attention gates on every skip connection (~8.07M params)
-- **No ground-truth masks exist** for this dataset — proxy masks are generated via CLAHE + Otsu threshold + morphological cleanup + largest-connected-component extraction
-- Trained with combined BCE + Dice loss, 50 epochs max
-- **Result**: Best val Dice = 0.8554, val IoU = 0.7498
-- ⚠️ Known limitation: since supervision is heuristic (not radiologist-verified), the segmenter occasionally fails on low-contrast cases (observed: one glioma sample with IoU = 0.000)
-
-### 3. ROI Extraction
-- `extract_roi_from_mask()` crops to the largest contour of the predicted mask, with 15% padding
-- **Fallback logic**: if the detected region is smaller than 10% of image dimensions (segmentation failure), the full preprocessed image is used instead — this protects the classifier from garbage crops but means some "ROI-guided" samples are effectively standard crops in disguise
-
-### 4. Progressive Fine-Tuning (Stage A → B → C)
-| Stage | Backbone State | Epochs | LR Schedule |
-|---|---|---|---|
-| A | Frozen (head only) | 15 | Cosine decay from 1e-3 |
-| B | Top 20 non-BN layers unfrozen | 20 | Cosine decay from 1e-4 + ReduceLROnPlateau |
-| C | Top 50 non-BN layers unfrozen | 25 | Cosine decay from 5e-5 + ReduceLROnPlateau |
-
-BatchNorm layers remain frozen throughout to preserve ImageNet statistics.
-
-### 5. Explainability & Uncertainty
-- **Grad-CAM**: Forward/backward hooks on the last backbone Conv2d layer, applied to both standard and ROI-guided predictions
-- **Monte Carlo Dropout**: 30 stochastic forward passes (dropout active, BatchNorm frozen) → mean prediction + per-class uncertainty (σ)
-- **Test-Time Augmentation**: 10 randomly augmented forward passes, averaged
-- **Ensemble**: Final production inference blends Standard (50%) + MC Dropout (30%) + TTA (20%)
-
-### 6. Reporting
-- 9-panel production dashboards (accuracy/loss curves, confusion matrix, class distributions, generalization gap, per-class accuracy)
-- Automated model audit (overfitting detection, weak-class flagging, loss divergence checks)
-- Hospital-style A4 PDF clinical report (ReportLab) with risk stratification, probability breakdown, and recommendations
-
----
-
-## 📁 Output Artifacts
-
-| File | Description |
-|---|---|
-| `final_neuroscan_model.pt` | Standard classifier (final) |
-| `best_brain_tumor_model.pt` | Standard classifier (best checkpoint) |
-| `best_seg_model.pt` | Attention U-Net segmenter |
-| `final_roi_classifier.pt` | ROI-guided classifier (final) |
-| `stage_a_best.pt` / `stage_b_best.pt` / `stage_c_best.pt` | Per-stage fine-tuning checkpoints |
-| `learning_curves.png` | Standard classifier training history |
-| `seg_training_curves.png` | Segmenter training history |
-| `confusion_matrix_roc.png` | Standard classifier evaluation |
-| `phase3_finetuning_history.png` | Stage A/B/C merged training history |
-| `gradcam_gallery.png` | Grad-CAM examples per class |
-| `unified_xai_*.png` | 5-panel explainability figures per class |
-| `neuroscan_dashboard.png` / `neuroscan_dashboard_roi.png` | Production dashboards |
-| `NeuroScan_Report.pdf` | Clinical PDF report |
-| `seg_training_log.csv` | Per-epoch segmentation metrics |
-
----
-
-## ⚙️ Setup & Usage
-
-```bash
-# Install dependencies
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
-pip install opencv-python-headless scikit-learn matplotlib seaborn pandas scipy \
-            reportlab streamlit tqdm kagglehub psutil Pillow watchdog timm
+```text
+Brain MRI image
+      |
+      v
+Brain contour crop and resize
+      |
+      +-------------------------------+
+      |                               |
+      v                               v
+Full-image EfficientNet-B0       Attention U-Net
+      |                               |
+      v                               v
+Four-class probabilities        Heuristic proxy-mask
+                                      |
+                                      v
+                                ROI extraction
+                                      |
+                                      v
+                              ROI classifier
+      |                               |
+      +---------------+---------------+
+                      |
+                      v
+        Grad-CAM / MC Dropout / TTA
+                      |
+                      v
+             Prediction visualisation
+                      |
+                      v
+              PDF / JSON report
 ```
 
-Run the notebook top-to-bottom. It auto-detects Kaggle vs. Colab/local environments for dataset mounting.
+## Previously documented experiment values
 
-### Optional: Live Web Demo
-The final cell launches a Streamlit app with a public Cloudflare tunnel URL (no account required):
-```
-Run the "One-Click Streamlit Launcher" cell after uploading app.py
-```
-⚠️ Note: the deployment snippet in this notebook references TensorFlow's `.keras` format in one section — this is stale from a pre-PyTorch version and should be updated to `torch.load(...)` before deploying `app.py`.
+The previous README reported the following results:
 
----
+| Metric | Standard classifier | ROI-guided classifier |
+|---|---:|---:|
+| Test accuracy | 93.69% | 94.77% |
+| Macro F1 | 93.83% | 94.86% |
 
-## ⚠️ Known Limitations
+It also reported a best validation Dice of 0.8554 and validation IoU of 0.7498 for a segmenter trained against proxy masks.
 
-1. **Proxy segmentation masks**: The Attention U-Net is trained against Otsu-threshold heuristics, not radiologist-verified ground truth. Its Dice/IoU scores measure agreement with this heuristic, not true clinical accuracy.
-2. **ROI fallback ambiguity**: When segmentation confidence is low, the pipeline silently substitutes the full image — the exact fraction of test samples affected by this fallback is not tracked or reported.
-3. **ROI classifier overfitting**: Stage C fine-tuning shows a widening train/val gap (3.84%) and rising val_loss despite falling train_loss — a sign of mild overfitting not present in the standard classifier.
-4. **Stale hardcoded values**: The PDF report generator and Phase 5 deployment snippet contain hardcoded accuracy figures and TF/Keras references left over from earlier notebook iterations — these should be parameterized before production use.
-5. **Research tool only**: This system is explicitly **not a medical diagnostic device**. All outputs require clinical correlation and expert radiological review.
+**These values are historical documentation claims only.** The corresponding metrics files, checkpoints, notebook, and evaluation outputs are absent from the current repository tree, so they cannot be verified in this audit. They should not be treated as reproducible results until the exact experiment artefacts and evaluation protocol are committed.
 
----
+## Critical methodology limitation: proxy masks
 
-## 🏥 Clinical Disclaimer
+The prior documentation states that the segmentation masks were generated from CLAHE, Otsu thresholding, morphological cleanup, and largest-component extraction because the dataset did not contain ground-truth tumour masks.
 
-> NeuroScan AI is an experimental research system. Reports generated by this pipeline are **NOT** medical diagnoses and have **NOT** been reviewed by a licensed clinician. All findings must be correlated with clinical history and expert radiological interpretation before any clinical decision. The developers assume no liability for clinical decisions based on this output.
+Consequently, segmentation Dice/IoU against these proxy masks measure agreement with a heuristic target, not segmentation accuracy against radiologist-annotated tumour boundaries. A segmentation model trained this way should not be described as clinically validated tumour segmentation.
 
----
+## Dataset
 
-## 📚 Class Reference
+The previous README identifies BRISC2025 and a KaggleHub download workflow. The dataset files and notebook are not currently present in this repository, and no executable data loader can be inspected here.
 
-| Class | Description |
-|---|---|
-| **Glioma** | Primary brain tumor arising from glial cells (WHO Grade I–IV) |
-| **Meningioma** | Typically slow-growing extra-axial tumor arising from arachnoid cap cells (WHO Grade I–III) |
-| **No Tumor** | No imaging features consistent with intracranial neoplasm |
-| **Pituitary** | Lesion in the pituitary region; warrants endocrinological evaluation |
+Before reuse, obtain the dataset from its original provider and follow its licence, attribution, and citation requirements.
 
----
+## Installation and execution
+
+A verified setup procedure cannot currently be supplied because the repository does not contain:
+
+- A notebook or Python entry point.
+- A `requirements.txt` or environment lockfile.
+- Model checkpoints.
+- Dataset download/preparation code.
+- A runnable Streamlit application.
+
+Once these files are committed, add the exact tested Python/PyTorch versions and a reproducible command sequence. Do not rely on the old README's package installation command as a verified setup for the current repository state.
+
+## Screenshots and results
+
+No image files, screenshots, plots, or reports are present in the current repository tree. Add actual outputs under a directory such as `docs/images/` only after restoring the implementation and generating them from a documented run.
+
+## Limitations
+
+- The implementation is absent from the current repository tree, so functionality cannot be independently confirmed.
+- Previously documented segmentation targets are heuristic proxy masks, not radiologist-verified annotations.
+- ROI classification depends on the quality of the proxy segmentation and ROI fallback logic.
+- The prior documentation itself noted overfitting risk in the ROI-guided pipeline.
+- No current source or evaluation artefacts are available to reproduce the reported classification or segmentation results.
+- Grad-CAM visualisations show model-associated activation patterns; they do not establish causal reasoning.
+- MC Dropout and TTA outputs do not establish calibrated clinical uncertainty.
+- Performance on external hospitals, scanners, acquisition protocols, and patient populations is not established.
+
+## Restoration checklist
+
+Before presenting this repository as a runnable project, commit:
+
+1. The research notebook or source implementation.
+2. A dependency manifest with tested versions.
+3. A dataset acquisition and preparation guide.
+4. Model checkpoints or explicit instructions for obtaining them.
+5. Evaluation JSON/CSV files and the exact split protocol.
+6. Genuine visual outputs and interface screenshots, if a UI exists.
+7. A licence compatible with the source code and all redistributed artefacts.
+
+## License
+
+No top-level `LICENSE` file is present in the current repository tree. Confirm the rights to the code, model files, and dataset before selecting a licence.
